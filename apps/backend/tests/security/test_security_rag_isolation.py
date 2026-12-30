@@ -12,9 +12,19 @@ Tests:
 """
 
 import os
+import sys
 import time
 import uuid
 from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from tests.isolated_env import setup_isolated_test_env
+
+setup_isolated_test_env()
+
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -73,9 +83,17 @@ def test_production_secret_enforcement():
     prod_valid = Settings(ENVIRONMENT="production", SECRET_KEY="valid-production-secret-key-32chars-min!")
     validate_secret_key_configuration(prod_valid)
 
-    # 4. Development + Fallback Secret -> Must succeed with dev warning
+    # 4. Development + Fallback Secret -> Must ALSO raise RuntimeError (Wave 4B-1 fail-fast)
     dev_settings = Settings(ENVIRONMENT="development", SECRET_KEY=settings.INSECURE_FALLBACK_SECRET)
-    validate_secret_key_configuration(dev_settings)
+    try:
+        validate_secret_key_configuration(dev_settings)
+        assert False, "Failed to block fallback SECRET_KEY in development!"
+    except RuntimeError as e:
+        assert "FATAL" in str(e)
+
+    # 5. Development + Strong Explicit Secret -> Must succeed
+    dev_valid = Settings(ENVIRONMENT="development", SECRET_KEY="valid-development-secret-key-32chars!")
+    validate_secret_key_configuration(dev_valid)
 
 def test_authentication_rate_limiting():
     """Verify rate limiting: same client 429, Retry-After, spoofed X-Forwarded-For, and proxy modes."""
@@ -130,9 +148,11 @@ def test_authentication_rate_limiting():
         f"Security Failure: Spoofed X-Forwarded-For bypassed rate limiting! Got status {spoofed_11.status_code}"
     )
 
-    # 3. Trusted Reverse Proxy Mode (TRUST_PROXY_HEADERS = True)
+    # 3. Trusted Reverse Proxy Mode (TRUST_PROXY_HEADERS = True AND explicit TRUSTED_PROXY_IPS)
+    original_trusted_proxies = settings.TRUSTED_PROXY_IPS
     try:
         settings.TRUST_PROXY_HEADERS = True
+        settings.TRUSTED_PROXY_IPS = "10.0.0.2"
         login_rate_limiter.reset()
 
         proxy_client = TestClient(app, client=("10.0.0.2", 50000))  # Nginx internal IP
@@ -166,6 +186,7 @@ def test_authentication_rate_limiting():
         assert other_resp.status_code == 401, "Different client IP was incorrectly blocked!"
     finally:
         settings.TRUST_PROXY_HEADERS = False
+        settings.TRUSTED_PROXY_IPS = original_trusted_proxies
 
     # 4. Unrelated endpoints must NOT be blocked
     health_resp = client.get("/api/v1/health")
