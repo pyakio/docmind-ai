@@ -519,9 +519,11 @@ def _index_covers_lower_trim_email(index_sql: str) -> bool:
 def find_user_by_normalized_email(db, email: str, *, for_update: bool = False):
     """Find a User matching canonical Python normalize_email(email).
 
-    Uses the indexed SQL LOWER(TRIM(email)) fast path first (with FOR UPDATE on
-    PostgreSQL when requested). On SQLite builds without ICU, falls back to Python
-    normalization when an existing non-ASCII uppercase address misses ASCII lower().
+    Uses the indexed SQL LOWER(TRIM(email)) lookup (backed by ux_users_email_lower)
+    with no full-table-scan fallback. Startup migration (ensure_users_email_ci_unique_index)
+    normalizes all existing addresses using Python normalize_email() and aborts on
+    collisions before the application serves requests, and all write paths store
+    normalized addresses.
     """
     from sqlalchemy import func
     from app.db.models import User
@@ -531,23 +533,10 @@ def find_user_by_normalized_email(db, email: str, *, for_update: bool = False):
     if not email_norm:
         return None
 
-    bind = db.get_bind()
-    dialect_name = bind.dialect.name if bind is not None else ""
     user_query = db.query(User).filter(func.lower(func.trim(User.email)) == email_norm)
     if for_update:
         user_query = user_query.with_for_update()
-    user = user_query.first()
-    if user is not None:
-        return user
-
-    if dialect_name == "sqlite" and any(ord(ch) > 127 for ch in email_norm):
-        for row_id, row_email in db.query(User.id, User.email).all():
-            if normalize_email(row_email) == email_norm:
-                matched_query = db.query(User).filter(User.id == row_id)
-                if for_update:
-                    matched_query = matched_query.with_for_update()
-                return matched_query.first()
-    return None
+    return user_query.first()
 
 
 def _ensure_users_email_ci_unique_index_sqlite(target_engine) -> None:

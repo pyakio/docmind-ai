@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
@@ -75,7 +75,8 @@ def test_unicode_email_normalization_lookups_registration_google_and_recovery():
             lower_norm = "üser@example.com"
             pwd = "StrongUnicodePass!2026"
 
-            # Insert legacy un-normalized row directly (no migration run yet!)
+            # Insert legacy un-normalized row directly, then run the startup migration
+            # (mirroring app/main.py running init_db() before accepting requests).
             s = SL()
             try:
                 u = User(
@@ -93,11 +94,20 @@ def test_unicode_email_normalization_lookups_registration_google_and_recovery():
             finally:
                 s.close()
 
+            # Migration rewrites stored Üser@example.com -> üser@example.com idempotently
+            ensure_users_email_ci_unique_index(eng)
+            ensure_users_email_ci_unique_index(eng)
+
             s = SL()
             try:
-                # 1. get_user_by_email finds Üser@example.com via üser@example.com
+                reloaded = s.query(User).filter(User.id == orig_id).first()
+                assert reloaded is not None and reloaded.email == lower_norm
+
+                # 1. get_user_by_email finds migrated account via üser@example.com and Üser@example.com
                 found = auth_service.get_user_by_email(s, lower_norm)
                 assert found is not None and found.id == orig_id
+                found_upper = auth_service.get_user_by_email(s, raw_upper)
+                assert found_upper is not None and found_upper.id == orig_id
 
                 # 2. Login succeeds with normalized lowercase input
                 authed, err = auth_service.authenticate_user_with_status(
@@ -105,7 +115,7 @@ def test_unicode_email_normalization_lookups_registration_google_and_recovery():
                 )
                 assert authed is not None and authed.id == orig_id and err is None
 
-                # 3. Duplicate registration with lowercase equivalent is rejected
+                # 3. Duplicate registration with lowercase or uppercase equivalent is rejected
                 dup, dup_err = auth_service.register_user(
                     s,
                     UserRegisterSchema(
@@ -132,16 +142,40 @@ def test_unicode_email_normalization_lookups_registration_google_and_recovery():
                 ):
                     recovery_service.request_password_reset(s, lower_norm)
                 assert len(sent) == 1
-            finally:
-                s.close()
 
-            # 6. Migration rewrites stored Üser@example.com -> üser@example.com idempotently
-            ensure_users_email_ci_unique_index(eng)
-            ensure_users_email_ci_unique_index(eng)
-            s = SL()
-            try:
-                reloaded = s.query(User).filter(User.id == orig_id).first()
-                assert reloaded.email == lower_norm
+                # 6. Unknown non-ASCII addresses use ux_users_email_lower and NEVER full-scan users
+                with closing(eng.raw_connection()) as rc:
+                    plan = rc.driver_connection.execute(
+                        "EXPLAIN QUERY PLAN SELECT * FROM users WHERE lower(trim(email)) = ?",
+                        ("nobody_ü@example.com",),
+                    ).fetchall()
+                plan_text = " ".join(str(row[-1]) for row in plan)
+                assert EMAIL_CI_INDEX_NAME in plan_text, f"Expected index lookup, got: {plan_text}"
+                assert "SCAN USERS" not in plan_text.upper(), f"Unexpected table scan: {plan_text}"
+
+                captured_sql: list[str] = []
+
+                def _on_sql(_conn, _cursor, statement, _params, _ctx, _many):
+                    captured_sql.append(" ".join(statement.split()).lower())
+
+                event.listen(eng, "before_cursor_execute", _on_sql)
+                try:
+                    assert auth_service.get_user_by_email(s, "nobody_ü@example.com") is None
+                    assert len(captured_sql) == 1, f"Expected 1 indexed query, got: {captured_sql}"
+                    assert "lower(trim(users.email))" in captured_sql[0]
+
+                    captured_sql.clear()
+                    with patch.object(
+                        recovery_mod.email_service,
+                        "send_recovery_email",
+                    ) as mock_send:
+                        recovery_service.request_password_reset(s, "nobody_ü@example.com")
+                    mock_send.assert_not_called()
+                    user_selects = [q for q in captured_sql if "from users" in q]
+                    assert len(user_selects) == 1, f"Expected single indexed user lookup in recovery: {user_selects}"
+                    assert "lower(trim(users.email))" in user_selects[0]
+                finally:
+                    event.remove(eng, "before_cursor_execute", _on_sql)
             finally:
                 s.close()
         finally:
