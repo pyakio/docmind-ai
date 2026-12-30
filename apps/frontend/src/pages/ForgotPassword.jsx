@@ -24,7 +24,11 @@ function ForgotPassword() {
       setIsSubmitted(true);
     } catch (err) {
       setIsLoading(false);
-      toast.error(err.response?.data?.detail || "Failed to process request.");
+      if (err.response?.status === 429) {
+        toast.error("Too many requests. Please wait a few minutes and try again.");
+      } else {
+        toast.error(err.response?.data?.detail || "Failed to process request.");
+      }
     }
   };
 
@@ -95,7 +99,7 @@ function ForgotPassword() {
               </div>
               <h2 className="text-base font-semibold text-[#ECECEC]">Check your inbox</h2>
               <p className="text-xs text-[#8E8EA0]">
-                If an account exists for <strong className="text-[#ECECEC]">{email}</strong>, instructions have been generated.
+                If an account exists for this email address, recovery instructions have been sent.
               </p>
               <button
                 onClick={() => setIsSubmitted(false)}

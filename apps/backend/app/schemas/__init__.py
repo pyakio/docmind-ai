@@ -15,7 +15,7 @@ from app.schemas.chat import (
     ChatMessageResponse,
     ThreadResponse,
 )
-from app.schemas.documents import (
+from app.schemas.document import (
     DocumentMeta,
     DocumentUploadResponse,
     DocumentStatusResponse,

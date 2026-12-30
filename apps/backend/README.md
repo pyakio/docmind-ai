@@ -33,29 +33,57 @@ FastAPI backend for **DocMind AI**, providing secure authentication with passwor
 ## Directory Structure
 
 ```
-backend/
+apps/backend/
 ├── app/
 │   ├── api/
-│   │   ├── auth.py         # /api/v1/auth - Register, Login, Me
-│   │   ├── documents.py    # /api/v1/documents - Upload, Index, Delete
-│   │   ├── chat.py         # /api/v1/chat - Multi-LLM RAG Query
-│   │   └── health.py       # /api/v1/health - Service Health Check
+│   │   ├── deps.py               # Central FastAPI dependencies (get_db, get_current_user, rate limiting)
+│   │   └── v1/
+│   │       ├── router.py         # Aggregator router mounting all v1 endpoint routers
+│   │       └── endpoints/
+│   │           ├── auth.py       # Authentication endpoints (register, login, me, google)
+│   │           ├── chat.py       # Models, Thread CRUD, SSE streaming, sync queries
+│   │           ├── documents.py  # Document upload, polling, summary, delete
+│   │           └── health.py     # System health and model status
 │   ├── core/
-│   │   ├── config.py       # Pydantic Settings & Env vars
-│   │   └── security.py     # Bcrypt Password Hashing & JWT Utils
+│   │   ├── config.py             # Pydantic Settings & environment variables
+│   │   ├── constants.py          # Application-level constants
+│   │   ├── exceptions.py         # Domain exception hierarchy
+│   │   ├── logging.py            # Central rotating file and stdout logger
+│   │   └── security.py           # Bcrypt password hashing, JWT utils, rate limiter
 │   ├── db/
-│   │   ├── database.py     # SQLAlchemy Engine & Session
-│   │   └── models.py       # User, Document, ChatMessage DB Models
+│   │   ├── base.py               # Declarative Base & common helpers
+│   │   ├── session.py            # SQLAlchemy engine, SessionLocal, init_db, get_db
+│   │   ├── models.py             # User, Document, ConversationThread, ChatMessage models
+│   │   └── database.py           # Backward compatibility shim
+│   ├── schemas/
+│   │   ├── auth.py               # Auth Pydantic request/response schemas
+│   │   ├── chat.py               # Chat & thread request/response schemas
+│   │   ├── document.py           # Document schemas
+│   │   └── documents.py          # Compatibility shim
 │   ├── services/
-│   │   ├── chunker.py      # LangChain Document Text Splitter
-│   │   ├── embedding.py    # OpenAI text-embedding-3-large Service
-│   │   ├── vector_store.py # ChromaDB Vector Collection Manager
-│   │   ├── llm_router.py   # ChatGPT, Gemini & Llama Router
-│   │   └── rag_engine.py   # Retrieval-Augmented Generation Pipeline
-│   └── main.py             # FastAPI App Entrypoint
-├── data/                   # DB storage & ChromaDB data directory
-├── requirements.txt        # Python Dependencies
-├── .env.example            # Environment variables template
+│   │   ├── auth_service.py       # Authentication and user account domain service
+│   │   ├── chat_service.py       # Thread lifecycle and chat history domain service
+│   │   └── document_service.py   # Document metadata, storage, and cleanup service
+│   ├── workers/
+│   │   └── ingestion_worker.py   # Background document extraction, chunking, and embedding
+│   ├── rag/
+│   │   ├── parsing/              # PDF, DOCX, TXT, OCR text extraction
+│   │   ├── chunking/             # Semantic recursive text splitter
+│   │   ├── embeddings/           # OpenAI, Gemini, local ONNX embeddings
+│   │   ├── vectorstore/          # ChromaDB collection lifecycle manager
+│   │   ├── retrieval/            # Semantic candidate retrieval & deduplication
+│   │   ├── query/                # Query analyzer and understanding models
+│   │   ├── prompts/              # Prompt templates & PromptBuilder
+│   │   ├── generation/           # Multi-LLM provider router (Claude, OpenAI, Gemini)
+│   │   └── pipeline/             # RAG Engine orchestrating full query & summary lifecycle
+│   └── main.py                   # FastAPI Application entrypoint
+├── tests/
+│   ├── smoke/                    # Import and architecture smoke tests
+│   ├── rag/                      # RAG quality and embedding tests
+│   ├── security/                 # Security, multi-tenant isolation, rate-limiting tests
+│   └── api/                      # Full flow and live server verification tests
+├── requirements.txt              # Python dependencies
+├── .env.example                  # Environment variables template
 └── README.md
 ```
 

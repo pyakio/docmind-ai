@@ -1,24 +1,40 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.core.config import settings, validate_secret_key_configuration
-from app.db.database import init_db
+from app.core.config import (
+    settings,
+    validate_email_configuration,
+    validate_secret_key_configuration,
+    validate_trusted_proxy_configuration,
+)
+from app.core.middleware import UploadBodySizeLimitMiddleware
+from app.db.session import init_db
 from app.api.v1.router import api_router
 from app.core.logging import logger
 
-# Production Secret Enforcement: Refuse startup if in production without valid secret
-validate_secret_key_configuration(settings)
+def run_startup_checks_and_init(settings_obj=settings, init_db_fn=init_db) -> None:
+    """Validate security & email configuration before running DB migrations.
 
-# Development notification if fallback secret is in use
-if settings.SECRET_KEY == settings.INSECURE_FALLBACK_SECRET:
-    logger.warning(
-        "[DEVELOPMENT NOTICE] Application is running with the default fallback SECRET_KEY. "
-        "Set SECRET_KEY in your environment or .env file before deploying to production."
-    )
+    Ensuring email recovery validation runs before init_db() prevents the Wave 2
+    password_reset_required migration from locking out existing accounts when no
+    working recovery channel is configured.
+    """
+    validate_secret_key_configuration(settings_obj)
+    validate_trusted_proxy_configuration(settings_obj)
+    validate_email_configuration(settings_obj)
 
-# Initialize Database tables & run schema updates
-init_db()
-logger.info("[Main] Database initialized and verified.")
+    if init_db_fn is init_db:
+        init_db_fn(settings_obj=settings_obj)
+    else:
+        init_db_fn()
+    logger.info("[Main] Database initialized and verified.")
+
+
+run_startup_checks_and_init(settings, init_db)
+
+# Reconcile abandoned 'processing' documents left over from prior crashes/restarts
+from app.workers.ingestion_worker import reconcile_stale_processing_documents
+reconcile_stale_processing_documents()
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -28,7 +44,10 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
-# CORS Middleware Setup
+# Pre-multipart streaming body size limiter (runs before route dependencies & form parsing)
+app.add_middleware(UploadBodySizeLimitMiddleware)
+
+# CORS Middleware Setup (outermost so 413 responses also carry CORS headers)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.ALLOWED_ORIGINS,

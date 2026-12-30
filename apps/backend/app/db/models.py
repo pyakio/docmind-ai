@@ -1,11 +1,6 @@
-from datetime import datetime, timezone
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, Text, Index
 from sqlalchemy.orm import relationship
-from app.db.database import Base
-
-def utc_now() -> datetime:
-    """Return timezone-aware current UTC datetime."""
-    return datetime.now(timezone.utc)
+from app.db.base import Base, utc_now
 
 class User(Base):
     __tablename__ = "users"
@@ -13,8 +8,11 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     full_name = Column(String, nullable=False)
     email = Column(String, unique=True, index=True, nullable=False)
+    google_sub = Column(String, unique=True, index=True, nullable=True)
     phone_number = Column(String, nullable=True)
     hashed_password = Column(String, nullable=False)
+    password_reset_required = Column(Boolean, nullable=False, default=False)
+    token_version = Column(Integer, nullable=False, default=0)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=utc_now)
 
@@ -36,6 +34,7 @@ class ConversationThread(Base):
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = {"sqlite_autoincrement": True}
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
@@ -45,9 +44,11 @@ class Document(Base):
     file_path = Column(String, nullable=False)
     chunk_count = Column(Integer, default=0)
     vector_collection_name = Column(String, nullable=False)
-    status = Column(String, default="ready")  # "processing", "ready", "failed"
+    status = Column(String, default="ready")  # "processing", "ready", "failed", "deleting"
     summary = Column(Text, nullable=True)
     error_message = Column(String, nullable=True)
+    ingestion_job_token = Column(String, nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True)
     uploaded_at = Column(DateTime, default=utc_now)
 
     owner = relationship("User", back_populates="documents")
@@ -68,3 +69,19 @@ class ChatMessage(Base):
     user = relationship("User", back_populates="chat_messages")
     thread = relationship("ConversationThread", back_populates="messages")
     document = relationship("Document", back_populates="chat_messages")
+
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+    __table_args__ = (
+        Index("ix_password_reset_tokens_email_created_at", "email", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    email = Column(String, nullable=False, index=True)
+    token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime, nullable=False, index=True)
+    used_at = Column(DateTime, nullable=True)
+    invalidated_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=utc_now, index=True)

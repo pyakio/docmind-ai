@@ -7,7 +7,7 @@ from app.rag.vectorstore.chroma import vector_store_service
 from app.rag.generation.router import llm_router_service
 from app.rag.prompts.builder import prompt_builder_service
 from app.core.config import settings
-from app.core.logging import get_logger
+from app.core.logging import get_logger, preview_log_text, sanitize_log_value
 
 logger = get_logger(__name__)
 
@@ -42,7 +42,10 @@ class RAGEngine:
     ) -> Dict[str, Any]:
         """Generate a concise, natural executive summary immediately after document upload."""
         try:
-            logger.info(f"Generating automatic summary for '{filename}' ({collection_name})...")
+            logger.info(
+            f"Generating automatic summary | filename='{sanitize_log_value(filename, 160)}' "
+            f"| collection='{sanitize_log_value(collection_name, 128)}'"
+        )
             
             # Retrieve representative chunks across the document
             chunks = self.retriever.retrieve(
@@ -79,7 +82,11 @@ class RAGEngine:
             }
 
         except Exception as e:
-            logger.error(f"Error in generate_auto_summary for {filename}: {e}", exc_info=True)
+            logger.error(
+                f"Error in generate_auto_summary | filename='{sanitize_log_value(filename, 160)}' "
+                f"| error={sanitize_log_value(e)}",
+                exc_info=True,
+            )
             return {
                 "document_name": filename,
                 "summary": f"{filename} has been indexed and is ready for questions.",
@@ -111,7 +118,10 @@ class RAGEngine:
         )
 
         if not retrieved_chunks:
-            logger.warning(f"No chunks retrieved for query '{query}' in collection '{collection_name}'")
+            logger.warning(
+                f"No chunks retrieved | query={preview_log_text(query)} "
+                f"| collection='{sanitize_log_value(collection_name, 128)}'"
+            )
             # If no document chunks matched, let the model answer with a clear note
             prompt = (
                 f"Document: {filename}\n"
@@ -140,14 +150,9 @@ class RAGEngine:
         )
 
         pages = sorted(list(set(c.get("metadata", {}).get("page_number", 1) for c in unique_chunks)))
-        query_preview = (query[:60] + "...") if len(query) > 60 else query
         logger.info(
-            f"\n========================\n"
-            f"RAG RETRIEVAL\n"
-            f"Query Preview: {query_preview} ({len(query)} chars)\n"
-            f"Retrieved Chunks: {len(unique_chunks)}\n"
-            f"Pages Covered: {pages}\n"
-            f"========================"
+            f"RAG RETRIEVAL | query={preview_log_text(query)} "
+            f"| chunks={len(unique_chunks)} | pages={pages}"
         )
 
         # 5. Build prompt & synthesize
@@ -167,11 +172,7 @@ class RAGEngine:
 
         elapsed_ms = round((time.time() - start_time) * 1000, 2)
         logger.info(
-            f"\n========================\n"
-            f"RAG RESPONSE COMPLETE\n"
-            f"Answer Length: {len(answer)} chars\n"
-            f"Time: {elapsed_ms}ms\n"
-            f"========================"
+            f"RAG RESPONSE COMPLETE | answer_chars={len(answer)} | time_ms={elapsed_ms}"
         )
 
         return {

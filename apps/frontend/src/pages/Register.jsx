@@ -47,11 +47,11 @@ function Register() {
     }
   };
 
-  const handleGoogleSelect = async (googleEmail, googleName) => {
+  const handleGoogleCredential = async (idToken) => {
     setIsLoading(true);
 
     try {
-      await loginWithGoogle(googleEmail, googleName);
+      await loginWithGoogle(idToken);
       setIsGoogleModalOpen(false);
       navigate("/chat");
     } catch (err) {
@@ -188,7 +188,7 @@ function Register() {
       <GoogleAccountModal
         isOpen={isGoogleModalOpen}
         onClose={() => setIsGoogleModalOpen(false)}
-        onSelectAccount={handleGoogleSelect}
+        onCredential={handleGoogleCredential}
         isLoading={isLoading}
       />
 
