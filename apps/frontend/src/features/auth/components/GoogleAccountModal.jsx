@@ -87,6 +87,7 @@ function loadGoogleIdentityScript() {
 export default function GoogleAccountModal({ isOpen, onClose, onCredential, isLoading }) {
   const buttonContainerRef = useRef(null);
   const onCredentialRef = useRef(onCredential);
+  const isLoadingRef = useRef(Boolean(isLoading));
   const inFlightRef = useRef(false);
   const [gsiError, setGsiError] = useState("");
   const [isScriptLoading, setIsScriptLoading] = useState(false);
@@ -94,6 +95,10 @@ export default function GoogleAccountModal({ isOpen, onClose, onCredential, isLo
   useEffect(() => {
     onCredentialRef.current = onCredential;
   }, [onCredential]);
+
+  useEffect(() => {
+    isLoadingRef.current = Boolean(isLoading);
+  }, [isLoading]);
 
   useEffect(() => {
     if (!isOpen || !GOOGLE_CLIENT_ID) {
@@ -112,7 +117,7 @@ export default function GoogleAccountModal({ isOpen, onClose, onCredential, isLo
         googleAccountsId.initialize({
           client_id: GOOGLE_CLIENT_ID,
           callback: async (response) => {
-            if (cancelled || inFlightRef.current) return;
+            if (cancelled || inFlightRef.current || isLoadingRef.current) return;
             const credential = response?.credential;
             if (typeof credential === "string" && credential.trim()) {
               inFlightRef.current = true;

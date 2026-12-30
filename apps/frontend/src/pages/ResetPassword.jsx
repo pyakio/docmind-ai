@@ -302,7 +302,10 @@ function ResetPassword() {
               </div>
 
               {errorMessage && (
-                <div className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+                <div
+                  role="alert"
+                  className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300"
+                >
                   <p>{errorMessage}</p>
                   {isTokenError && (
                     <Link
@@ -385,7 +388,11 @@ function ResetPassword() {
                 <div className="space-y-3">
                   <div className="flex items-center gap-2 text-xs text-[#8E8EA0]">
                     <FcGoogle className="text-base shrink-0" />
-                    <span>Sign in with the Google account matching your recovery email.</span>
+                    <span>
+                      Sign in with the Google account matching your recovery email.
+                      Only eligible legacy accounts requiring a password reset can link Google;
+                      otherwise use &ldquo;New password&rdquo;.
+                    </span>
                   </div>
 
                   {!GOOGLE_CLIENT_ID ? (
@@ -407,7 +414,7 @@ function ResetPassword() {
                         <p className="text-xs text-[#8E8EA0]">Loading Google Sign-In...</p>
                       )}
                       {gsiError && (
-                        <p className="text-xs text-red-400 text-center">{gsiError}</p>
+                        <p role="alert" className="text-xs text-red-400 text-center">{gsiError}</p>
                       )}
                       {isLoading && (
                         <p className="text-xs text-[#8E8EA0]">Verifying Google account...</p>
