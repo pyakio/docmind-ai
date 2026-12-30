@@ -45,11 +45,20 @@ def _is_production() -> bool:
     return (settings.ENVIRONMENT or "").strip().lower() in ("production", "prod")
 
 
-def _build_recovery_email_text(reset_url: str, expire_minutes: int) -> str:
+def _build_recovery_email_text(
+    reset_url: str,
+    expire_minutes: int,
+    *,
+    include_google_recovery: bool = False,
+) -> str:
+    action_text = (
+        "to reset your password or verify and link your Google account:"
+        if include_google_recovery
+        else "to reset your password:"
+    )
     return (
         "We received a request to recover access to your DocMind AI account.\n\n"
-        f"Use this link within {expire_minutes} minutes to reset your password or "
-        "verify and link your Google account:\n\n"
+        f"Use this link within {expire_minutes} minutes {action_text}\n\n"
         f"{reset_url}\n\n"
         "If you did not request this, you can safely ignore this email."
     )
@@ -174,10 +183,19 @@ class EmailService:
     """Dispatches account-recovery emails using the configured provider."""
 
     @staticmethod
-    def send_recovery_email(to_email: str, reset_url: str) -> None:
+    def send_recovery_email(
+        to_email: str,
+        reset_url: str,
+        *,
+        include_google_recovery: bool = False,
+    ) -> None:
         provider = (settings.EMAIL_PROVIDER or "").strip().lower()
         subject = "Recover your DocMind AI account"
-        body_text = _build_recovery_email_text(reset_url, settings.RECOVERY_TOKEN_EXPIRE_MINUTES)
+        body_text = _build_recovery_email_text(
+            reset_url,
+            settings.RECOVERY_TOKEN_EXPIRE_MINUTES,
+            include_google_recovery=include_google_recovery,
+        )
 
         if provider == "smtp":
             _send_via_smtp(to_email, subject, body_text)

@@ -6,6 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.db.models import User
+from app.db.session import find_user_by_normalized_email
 from app.core.security import (
     create_access_token,
     get_password_hash,
@@ -33,9 +34,8 @@ class AuthService:
 
     @staticmethod
     def get_user_by_email(db: Session, email: str) -> Optional[User]:
-        """Fetch user by normalized email address (trimmed and lowercased)."""
-        email_norm = normalize_email(email)
-        return db.query(User).filter(func.lower(func.trim(User.email)) == email_norm).first()
+        """Fetch user by canonical Python-normalized email address (Unicode-safe)."""
+        return find_user_by_normalized_email(db, email)
 
     @staticmethod
     def get_user_by_id(db: Session, user_id: int) -> Optional[User]:
@@ -202,11 +202,7 @@ class AuthService:
                 return None, "inactive_account"
             return user, None
 
-        existing_by_email = (
-            db.query(User)
-            .filter(func.lower(func.trim(User.email)) == verified_email)
-            .first()
-        )
+        existing_by_email = find_user_by_normalized_email(db, verified_email)
         if existing_by_email:
             # Do not auto-link or backfill google_sub by email alone: legacy accounts
             # created before ID-token verification lack proven ownership, and automatic

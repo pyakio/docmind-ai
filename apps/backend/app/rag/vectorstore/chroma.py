@@ -676,16 +676,29 @@ class ChromaVectorStore:
             return False
 
         with self._registry_lock():
-            exists_before, seg_ids_before, _ = self._read_catalog_state(collection_name)
-            if exists_before is None:
-                return False
-
+            # Load pending registry and durably persist cleanup intent BEFORE inspecting
+            # the catalog so transient catalog read failures still remain retryable.
             pending = self._load_pending_deletes()
             if pending is None:
                 logger.warning(
                     f"[VectorStore] Aborting delete for '{collection_name}' because pending cleanup registry is unreadable."
                 )
                 return False
+
+            if collection_name not in pending:
+                pending[collection_name] = []
+                try:
+                    self._save_pending_deletes(pending)
+                except OSError as err:
+                    logger.warning(
+                        f"[VectorStore] Could not persist initial cleanup intent for '{collection_name}': {err}"
+                    )
+                    return False
+
+            exists_before, seg_ids_before, _ = self._read_catalog_state(collection_name)
+            if exists_before is None:
+                return False
+
             all_seg_ids = self._read_all_collection_segment_ids(collection_name)
             if all_seg_ids is None:
                 return False

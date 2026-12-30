@@ -516,13 +516,50 @@ def _index_covers_lower_trim_email(index_sql: str) -> bool:
     return bool(_LOWER_TRIM_EMAIL_INDEX_RE.fullmatch((index_sql or "").strip()))
 
 
-def _ensure_users_email_ci_unique_index_sqlite(target_engine) -> None:
-    """Atomically verify collisions and create/replace ux_users_email_lower on SQLite.
+def find_user_by_normalized_email(db, email: str, *, for_update: bool = False):
+    """Find a User matching canonical Python normalize_email(email).
 
-    Uses an explicit BEGIN IMMEDIATE transaction with autocommit (isolation_level=None)
-    so DROP INDEX and CREATE UNIQUE INDEX roll back together if replacement fails,
-    preventing loss of the prior unique email constraint.
+    Uses the indexed SQL LOWER(TRIM(email)) fast path first (with FOR UPDATE on
+    PostgreSQL when requested). On SQLite builds without ICU, falls back to Python
+    normalization when an existing non-ASCII uppercase address misses ASCII lower().
     """
+    from sqlalchemy import func
+    from app.db.models import User
+    from app.schemas.auth import normalize_email
+
+    email_norm = normalize_email(email)
+    if not email_norm:
+        return None
+
+    bind = db.get_bind()
+    dialect_name = bind.dialect.name if bind is not None else ""
+    user_query = db.query(User).filter(func.lower(func.trim(User.email)) == email_norm)
+    if for_update:
+        user_query = user_query.with_for_update()
+    user = user_query.first()
+    if user is not None:
+        return user
+
+    if dialect_name == "sqlite" and any(ord(ch) > 127 for ch in email_norm):
+        for row_id, row_email in db.query(User.id, User.email).all():
+            if normalize_email(row_email) == email_norm:
+                matched_query = db.query(User).filter(User.id == row_id)
+                if for_update:
+                    matched_query = matched_query.with_for_update()
+                return matched_query.first()
+    return None
+
+
+def _ensure_users_email_ci_unique_index_sqlite(target_engine) -> None:
+    """Atomically normalize emails, verify collisions, and create/replace ux_users_email_lower on SQLite.
+
+    Uses Python normalize_email() for both collision detection and rewriting existing rows
+    (because SQLite without ICU only lowercases ASCII characters in SQL LOWER()).
+    Uses an explicit BEGIN IMMEDIATE transaction with autocommit (isolation_level=None)
+    so updates, DROP INDEX, and CREATE UNIQUE INDEX commit or roll back atomically.
+    """
+    from app.schemas.auth import normalize_email
+
     raw_conn = target_engine.raw_connection()
     driver = raw_conn.driver_connection
     prev_isolation_level = driver.isolation_level
@@ -545,18 +582,31 @@ def _ensure_users_email_ci_unique_index_sqlite(target_engine) -> None:
                 driver.execute("COMMIT")
                 return
 
-            collision_count = (
-                driver.execute(
-                    "SELECT COUNT(*) - COUNT(DISTINCT LOWER(TRIM(email))) FROM users"
-                ).fetchone()[0]
-                or 0
-            )
+            rows = driver.execute("SELECT id, email FROM users").fetchall()
+            seen_norm: set[str] = set()
+            to_rewrite: list[tuple[str, int]] = []
+            collision_count = 0
+            for row_id, raw_email in rows:
+                norm_email = normalize_email(raw_email)
+                if norm_email in seen_norm:
+                    collision_count += 1
+                else:
+                    seen_norm.add(norm_email)
+                if raw_email != norm_email:
+                    to_rewrite.append((norm_email, row_id))
+
             if collision_count > 0:
                 raise RuntimeError(
                     f"FATAL: Detected {collision_count} case-insensitive duplicate email "
                     "account(s) in 'users'. Refusing to create unique index "
                     f"'{EMAIL_CI_INDEX_NAME}' or silently merge accounts. Reconcile duplicate "
                     "accounts manually before restarting."
+                )
+
+            for norm_email, row_id in to_rewrite:
+                driver.execute(
+                    "UPDATE users SET email = ? WHERE id = ?",
+                    (norm_email, row_id),
                 )
 
             row = driver.execute(
@@ -596,6 +646,8 @@ def ensure_users_email_ci_unique_index(target_engine) -> None:
         _ensure_users_email_ci_unique_index_sqlite(target_engine)
         return
 
+    from app.schemas.auth import normalize_email
+
     with target_engine.begin() as conn:
         if target_engine.dialect.name == "postgresql":
             conn.execute(
@@ -607,18 +659,33 @@ def ensure_users_email_ci_unique_index(target_engine) -> None:
         if not inspector.has_table("users"):
             return
 
-        # Detect any case-insensitive or whitespace-variant collisions before creating/rebuilding index
-        collision_count = conn.execute(
-            text(
-                "SELECT COUNT(*) - COUNT(DISTINCT LOWER(TRIM(email))) FROM users"
-            )
-        ).scalar() or 0
+        # Detect any Unicode case-insensitive or whitespace-variant collisions in Python
+        # before rewriting rows or creating/rebuilding the unique index.
+        rows = conn.execute(text("SELECT id, email FROM users")).fetchall()
+        seen_norm: set[str] = set()
+        to_rewrite: list[tuple[str, int]] = []
+        collision_count = 0
+        for row_id, raw_email in rows:
+            norm_email = normalize_email(raw_email)
+            if norm_email in seen_norm:
+                collision_count += 1
+            else:
+                seen_norm.add(norm_email)
+            if raw_email != norm_email:
+                to_rewrite.append((norm_email, row_id))
+
         if collision_count > 0:
             raise RuntimeError(
                 f"FATAL: Detected {collision_count} case-insensitive duplicate email "
                 "account(s) in 'users'. Refusing to create unique index "
                 f"'{EMAIL_CI_INDEX_NAME}' or silently merge accounts. Reconcile duplicate "
                 "accounts manually before restarting."
+            )
+
+        for norm_email, row_id in to_rewrite:
+            conn.execute(
+                text("UPDATE users SET email = :email WHERE id = :id"),
+                {"email": norm_email, "id": row_id},
             )
 
         existing_sql = None

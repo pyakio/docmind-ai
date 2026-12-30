@@ -327,6 +327,30 @@ def list_documents(
     ]
 
 
+@router.get("/pending-deletions")
+def list_pending_deletions(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """List the current user's incomplete 'deleting' tombstones so deletion can be retried after reload.
+
+    Tombstones remain excluded from GET /documents and unavailable to chat/RAG retrieval.
+    """
+    docs = document_service.list_user_deleting_documents(db, current_user.id)
+    return [
+        {
+            "id": d.id,
+            "filename": d.filename,
+            "file_type": d.file_type,
+            "file_size": d.file_size,
+            "status": d.status,
+            "vector_collection_name": d.vector_collection_name,
+            "uploaded_at": d.uploaded_at
+        }
+        for d in docs
+    ]
+
+
 @router.delete("/{document_id}")
 def delete_document(
     document_id: int,

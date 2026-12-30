@@ -105,6 +105,19 @@ class DocumentService:
         )
 
     @staticmethod
+    def list_user_deleting_documents(db: Session, user_id: int) -> List[Document]:
+        """Retrieve owner-scoped 'deleting' tombstones so failed deletions remain retryable."""
+        return (
+            db.query(Document)
+            .filter(
+                Document.user_id == user_id,
+                Document.status == DOCUMENT_STATUS_DELETING,
+            )
+            .order_by(Document.uploaded_at.desc())
+            .all()
+        )
+
+    @staticmethod
     def create_document(
         db: Session,
         user_id: int,

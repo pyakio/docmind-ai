@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.core.logging import get_logger
 from app.core.security import get_password_hash
 from app.db.models import PasswordResetToken, User
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, find_user_by_normalized_email
 from app.schemas.auth import normalize_email
 from app.services.email_service import EmailDeliveryError, email_service
 
@@ -130,10 +130,11 @@ class RecoveryService:
         try:
             dialect_name = _acquire_sqlite_immediate_tx(db)
 
-            user_query = db.query(User).filter(func.lower(func.trim(User.email)) == email_norm)
-            if dialect_name == "postgresql":
-                user_query = user_query.with_for_update()
-            user = user_query.first()
+            user = find_user_by_normalized_email(
+                db,
+                email_norm,
+                for_update=(dialect_name == "postgresql"),
+            )
             if not user:
                 return
             if user.is_active is not True:
@@ -184,6 +185,9 @@ class RecoveryService:
             db.flush()
             token_id = token_record.id
             recipient_email = user.email
+            eligible_for_google_recovery = bool(
+                user.google_sub is None and user.password_reset_required is True
+            )
             db.commit()
             committed = True
         except OperationalError as err:
@@ -196,7 +200,12 @@ class RecoveryService:
 
         reset_url = build_recovery_url(raw_token)
         try:
-            email_service.send_recovery_email(recipient_email, reset_url)
+            if eligible_for_google_recovery:
+                email_service.send_recovery_email(
+                    recipient_email, reset_url, include_google_recovery=True
+                )
+            else:
+                email_service.send_recovery_email(recipient_email, reset_url)
         except EmailDeliveryError as err:
             logger.error(f"[Recovery] Email delivery failed (definite={err.definite}): {err}")
             if err.definite:
