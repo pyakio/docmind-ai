@@ -1,43 +1,158 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FcGoogle } from "react-icons/fc";
-import { FiX, FiUserPlus, FiArrowRight } from "react-icons/fi";
+import { FiX } from "react-icons/fi";
 
-const DEFAULT_GOOGLE_ACCOUNTS = [
-  {
-    name: "Abhay Singh",
-    email: "abhay.singh@gmail.com",
-    initial: "A",
-  },
-  {
-    name: "Dr. Sarah Chen",
-    email: "sarah.chen@gmail.com",
-    initial: "S",
-  },
-  {
-    name: "Alex Turner",
-    email: "alex.turner@gmail.com",
-    initial: "A",
-  },
-];
+const GIS_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
+const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || "").trim();
+let gisScriptPromise = null;
 
-export default function GoogleAccountModal({ isOpen, onClose, onSelectAccount, isLoading }) {
-  const [isCustomMode, setIsCustomMode] = useState(false);
-  const [customEmail, setCustomEmail] = useState("");
-  const [customName, setCustomName] = useState("");
+function loadGoogleIdentityScript() {
+  if (window.google?.accounts?.id) {
+    return Promise.resolve(window.google.accounts.id);
+  }
+
+  if (gisScriptPromise) {
+    return gisScriptPromise;
+  }
+
+  const existing = document.querySelector(`script[src="${GIS_SCRIPT_SRC}"]`);
+  if (existing) {
+    const status = existing.dataset.gisStatus;
+    if (status === "error" || status === "loaded") {
+      // Remove stale/failed script elements so retries start a fresh request.
+      existing.remove();
+    } else {
+      gisScriptPromise = new Promise((resolve, reject) => {
+        const handleLoad = () => {
+          existing.removeEventListener("error", handleError);
+          if (window.google?.accounts?.id) {
+            existing.dataset.gisStatus = "loaded";
+            resolve(window.google.accounts.id);
+          } else {
+            existing.dataset.gisStatus = "error";
+            existing.remove();
+            gisScriptPromise = null;
+            reject(new Error("Google Identity Services did not initialize."));
+          }
+        };
+        const handleError = () => {
+          existing.removeEventListener("load", handleLoad);
+          existing.dataset.gisStatus = "error";
+          existing.remove();
+          gisScriptPromise = null;
+          reject(new Error("Failed to load Google Identity Services."));
+        };
+        existing.addEventListener("load", handleLoad, { once: true });
+        existing.addEventListener("error", handleError, { once: true });
+      });
+      return gisScriptPromise;
+    }
+  }
+
+  gisScriptPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = GIS_SCRIPT_SRC;
+    script.async = true;
+    script.defer = true;
+    script.dataset.gisStatus = "loading";
+
+    const handleLoad = () => {
+      script.removeEventListener("error", handleError);
+      if (window.google?.accounts?.id) {
+        script.dataset.gisStatus = "loaded";
+        resolve(window.google.accounts.id);
+      } else {
+        script.dataset.gisStatus = "error";
+        script.remove();
+        gisScriptPromise = null;
+        reject(new Error("Google Identity Services did not initialize."));
+      }
+    };
+    const handleError = () => {
+      script.removeEventListener("load", handleLoad);
+      script.dataset.gisStatus = "error";
+      script.remove();
+      gisScriptPromise = null;
+      reject(new Error("Failed to load Google Identity Services."));
+    };
+
+    script.addEventListener("load", handleLoad, { once: true });
+    script.addEventListener("error", handleError, { once: true });
+    document.head.appendChild(script);
+  });
+
+  return gisScriptPromise;
+}
+
+export default function GoogleAccountModal({ isOpen, onClose, onCredential, isLoading }) {
+  const buttonContainerRef = useRef(null);
+  const onCredentialRef = useRef(onCredential);
+  const inFlightRef = useRef(false);
+  const [gsiError, setGsiError] = useState("");
+  const [isScriptLoading, setIsScriptLoading] = useState(false);
+
+  useEffect(() => {
+    onCredentialRef.current = onCredential;
+  }, [onCredential]);
+
+  useEffect(() => {
+    if (!isOpen || !GOOGLE_CLIENT_ID) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    setGsiError("");
+    setIsScriptLoading(true);
+
+    loadGoogleIdentityScript()
+      .then((googleAccountsId) => {
+        if (cancelled || !googleAccountsId || !buttonContainerRef.current) return;
+
+        buttonContainerRef.current.innerHTML = "";
+        googleAccountsId.initialize({
+          client_id: GOOGLE_CLIENT_ID,
+          callback: async (response) => {
+            if (cancelled || inFlightRef.current) return;
+            const credential = response?.credential;
+            if (typeof credential === "string" && credential.trim()) {
+              inFlightRef.current = true;
+              setGsiError("");
+              try {
+                await onCredentialRef.current(credential.trim());
+              } finally {
+                inFlightRef.current = false;
+              }
+            } else {
+              setGsiError("Google did not return a valid ID token. Please try again.");
+            }
+          },
+        });
+
+        googleAccountsId.renderButton(buttonContainerRef.current, {
+          theme: "filled_black",
+          size: "large",
+          shape: "rectangular",
+          text: "continue_with",
+          width: 320,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setGsiError("Unable to load Google Sign-In. Please check your network and try again.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsScriptLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
-
-  const handleSelectPredefined = (acc) => {
-    if (isLoading) return;
-    onSelectAccount(acc.email, acc.name);
-  };
-
-  const handleCustomSubmit = (e) => {
-    e.preventDefault();
-    if (!customEmail.trim() || isLoading) return;
-    const name = customName.trim() || customEmail.split("@")[0] || "Google User";
-    onSelectAccount(customEmail.trim(), name);
-  };
 
   return (
     <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
@@ -59,95 +174,38 @@ export default function GoogleAccountModal({ isOpen, onClose, onSelectAccount, i
             Sign in with Google
           </h3>
           <p className="text-xs text-[#8E8EA0] mt-0.5">
-            Choose an account for DocMind
+            Verify your Google account to continue to DocMind
           </p>
         </div>
 
-        {!isCustomMode ? (
-          <div className="space-y-2">
-            {DEFAULT_GOOGLE_ACCOUNTS.map((acc, index) => (
-              <button
-                key={index}
-                type="button"
-                disabled={isLoading}
-                onClick={() => handleSelectPredefined(acc)}
-                className="w-full flex items-center gap-3 p-2.5 rounded-xl bg-[#212121] hover:bg-[#2A2A2A] border border-[#2F2F2F] transition-colors text-left cursor-pointer group disabled:opacity-50"
-              >
-                <div className="w-8 h-8 rounded-full bg-[#2F2F2F] flex items-center justify-center text-[#ECECEC] font-semibold text-xs shrink-0">
-                  {acc.initial}
-                </div>
-                <div className="truncate flex-1">
-                  <p className="text-xs font-medium text-[#ECECEC] truncate">
-                    {acc.name}
-                  </p>
-                  <p className="text-[11px] text-[#8E8EA0] truncate">{acc.email}</p>
-                </div>
-              </button>
-            ))}
-
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() => setIsCustomMode(true)}
-              className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-transparent hover:bg-[#212121] border border-dashed border-[#3E3E3E] text-[#8E8EA0] hover:text-[#ECECEC] text-xs font-medium transition-colors cursor-pointer mt-2"
-            >
-              <FiUserPlus className="text-xs" />
-              <span>Use another account</span>
-            </button>
+        {!GOOGLE_CLIENT_ID ? (
+          <div className="p-3 rounded-xl bg-[#212121] border border-[#2F2F2F] text-xs text-[#8E8EA0] leading-relaxed">
+            Google Sign-In is not configured. Set{" "}
+            <code className="text-[#ECECEC]">VITE_GOOGLE_CLIENT_ID</code> in the frontend
+            environment and <code className="text-[#ECECEC]">GOOGLE_CLIENT_ID</code> on the
+            backend to enable verified Google login.
           </div>
         ) : (
-          <form onSubmit={handleCustomSubmit} className="space-y-3">
-            <div>
-              <label className="block text-xs font-medium text-[#8E8EA0] mb-1">
-                Name
-              </label>
-              <input
-                type="text"
-                placeholder="Your name"
-                value={customName}
-                onChange={(e) => setCustomName(e.target.value)}
-                className="w-full bg-[#212121] border border-[#2F2F2F] text-[#ECECEC] placeholder-[#8E8EA0] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#5E5E5E]"
-                autoFocus
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-[#8E8EA0] mb-1">
-                Google Email
-              </label>
-              <input
-                type="email"
-                placeholder="name@gmail.com"
-                value={customEmail}
-                onChange={(e) => setCustomEmail(e.target.value)}
-                className="w-full bg-[#212121] border border-[#2F2F2F] text-[#ECECEC] placeholder-[#8E8EA0] rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-[#5E5E5E]"
-                required
-              />
-            </div>
-
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setIsCustomMode(false)}
-                className="flex-1 py-2 bg-[#212121] hover:bg-[#2A2A2A] text-[#8E8EA0] hover:text-[#ECECEC] rounded-lg text-xs font-medium transition-colors cursor-pointer"
-              >
-                Back
-              </button>
-              <button
-                type="submit"
-                disabled={isLoading || !customEmail.trim()}
-                className="flex-1 py-2 bg-[#ECECEC] hover:bg-white text-[#171717] rounded-lg text-xs font-semibold transition-colors cursor-pointer disabled:opacity-30 flex items-center justify-center gap-1"
-              >
-                <span>Continue</span>
-                <FiArrowRight />
-              </button>
-            </div>
-          </form>
+          <div className="flex flex-col items-center gap-3">
+            <div
+              ref={buttonContainerRef}
+              aria-disabled={isLoading ? "true" : "false"}
+              className={`min-h-[44px] flex items-center justify-center ${
+                isLoading ? "pointer-events-none opacity-60" : ""
+              }`}
+            />
+            {isScriptLoading && (
+              <p className="text-xs text-[#8E8EA0]">Loading Google Sign-In...</p>
+            )}
+            {gsiError && (
+              <p className="text-xs text-red-400 text-center">{gsiError}</p>
+            )}
+          </div>
         )}
 
         {isLoading && (
           <div className="mt-3 text-center text-xs text-[#8E8EA0]">
-            Connecting...
+            Verifying Google credentials...
           </div>
         )}
       </div>

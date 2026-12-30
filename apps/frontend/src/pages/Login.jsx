@@ -1,9 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { FiMail, FiLock, FiEye, FiEyeOff } from "react-icons/fi";
 import { toast } from "react-hot-toast";
 
 import { useAuth } from "../features/auth/context/useAuth";
+import { shouldApplyLoginError } from "../features/auth/utils/recoveryError";
 import SocialLoginButtons from "../features/auth/components/SocialLoginButtons";
 import GoogleAccountModal from "../features/auth/components/GoogleAccountModal";
 
@@ -17,6 +18,17 @@ function Login() {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isGoogleModalOpen, setIsGoogleModalOpen] = useState(false);
+  const [resetRequiredMessage, setResetRequiredMessage] = useState("");
+  const isMountedRef = useRef(true);
+  const activeSubmitIdRef = useRef(0);
+  const noticeVersionRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const from = location.state?.from?.pathname || "/chat";
 
@@ -27,29 +39,57 @@ function Login() {
       return;
     }
 
+    const submitId = ++activeSubmitIdRef.current;
+    const noticeVersion = ++noticeVersionRef.current;
     setIsLoading(true);
+    setResetRequiredMessage("");
 
     try {
       await login(email.trim(), password);
-      navigate(from, { replace: true });
+      if (isMountedRef.current && submitId === activeSubmitIdRef.current) {
+        navigate(from, { replace: true });
+      }
     } catch (err) {
-      toast.error(err.message || "Invalid email or password");
+      if (
+        !shouldApplyLoginError({
+          isMounted: isMountedRef.current,
+          submitId,
+          activeSubmitId: activeSubmitIdRef.current,
+          noticeVersion,
+          currentNoticeVersion: noticeVersionRef.current,
+        })
+      ) {
+        return;
+      }
+      const msg = err.message || "Invalid email or password";
+      if (msg.toLowerCase().includes("password reset is required")) {
+        setResetRequiredMessage(msg);
+      }
+      toast.error(msg);
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current && submitId === activeSubmitIdRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
-  const handleGoogleSelect = async (googleEmail, googleName) => {
+  const handleGoogleCredential = async (idToken) => {
     setIsLoading(true);
 
     try {
-      await loginWithGoogle(googleEmail, googleName);
-      setIsGoogleModalOpen(false);
-      navigate(from, { replace: true });
+      await loginWithGoogle(idToken);
+      if (isMountedRef.current) {
+        setIsGoogleModalOpen(false);
+        navigate(from, { replace: true });
+      }
     } catch (err) {
-      toast.error(err.message || "Google sign in failed");
+      if (isMountedRef.current) {
+        toast.error(err.message || "Google sign in failed");
+      }
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -82,6 +122,18 @@ function Login() {
             Enter your credentials to access your documents.
           </p>
 
+          {resetRequiredMessage && (
+            <div className="mb-4 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+              <p>{resetRequiredMessage}</p>
+              <Link
+                to="/forgot-password"
+                className="inline-block mt-1.5 text-[#ECECEC] font-medium underline hover:text-white"
+              >
+                Recover your account
+              </Link>
+            </div>
+          )}
+
           <form onSubmit={handleLoginSubmit} className="space-y-4">
             {/* Email */}
             <div>
@@ -94,7 +146,11 @@ function Login() {
                   type="email"
                   placeholder="name@example.com"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    noticeVersionRef.current += 1;
+                    setEmail(e.target.value);
+                    setResetRequiredMessage("");
+                  }}
                   className="w-full bg-[#212121] border border-[#2F2F2F] text-[#ECECEC] placeholder-[#8E8EA0] rounded-lg pl-9 pr-3 py-2 text-xs focus:outline-none focus:border-[#5E5E5E]"
                   required
                   autoFocus
@@ -121,7 +177,11 @@ function Login() {
                   type={showPassword ? "text" : "password"}
                   placeholder="Password"
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    noticeVersionRef.current += 1;
+                    setPassword(e.target.value);
+                    setResetRequiredMessage("");
+                  }}
                   className="w-full bg-[#212121] border border-[#2F2F2F] text-[#ECECEC] placeholder-[#8E8EA0] rounded-lg pl-9 pr-9 py-2 text-xs focus:outline-none focus:border-[#5E5E5E]"
                   required
                 />
@@ -167,7 +227,7 @@ function Login() {
       <GoogleAccountModal
         isOpen={isGoogleModalOpen}
         onClose={() => setIsGoogleModalOpen(false)}
-        onSelectAccount={handleGoogleSelect}
+        onCredential={handleGoogleCredential}
         isLoading={isLoading}
       />
 

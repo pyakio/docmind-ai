@@ -63,10 +63,10 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const loginWithGoogle = async (email, name = "Google User") => {
+  const loginWithGoogle = async (idToken) => {
     setIsLoading(true);
     try {
-      const data = await authService.loginWithGoogle(email, name);
+      const data = await authService.loginWithGoogle(idToken);
       localStorage.setItem("docmind_token", data.access_token);
       localStorage.setItem("docmind_user", JSON.stringify(data.user));
       setToken(data.access_token);
