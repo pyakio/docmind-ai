@@ -137,4 +137,14 @@ test("ResetPassword associates both password labels with unique matching input I
   assert.match(src, /htmlFor="reset-confirm-password"[\s\S]{0,200}Confirm password/);
   assert.match(src, /id="reset-confirm-password"/);
   assert.notEqual("reset-new-password", "reset-confirm-password");
+  assert.match(src, /role="alert"/);
+});
+
+test("GoogleAccountModal blocks Google credential callback while password sign-in is pending", () => {
+  const src = fs.readFileSync(
+    path.join(__dirname, "../src/features/auth/components/GoogleAccountModal.jsx"),
+    "utf8"
+  );
+  assert.match(src, /isLoadingRef/);
+  assert.match(src, /if\s*\(cancelled\s*\|\|\s*inFlightRef\.current\s*\|\|\s*isLoadingRef\.current\)\s*return;/);
 });

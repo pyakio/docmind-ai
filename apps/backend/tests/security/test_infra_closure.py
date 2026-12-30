@@ -378,7 +378,7 @@ def test_frontend_referrer_policy_and_recovery_fragment_safety():
         / "components"
         / "GoogleAccountModal.jsx"
     ).read_text(encoding="utf-8")
-    assert "if (cancelled || inFlightRef.current) return;" in modal_jsx
+    assert "if (cancelled || inFlightRef.current || isLoadingRef.current) return;" in modal_jsx
     assert "inFlightRef.current = true;" in modal_jsx
     assert "inFlightRef.current = false;" in modal_jsx
     assert "pointer-events-none" in modal_jsx

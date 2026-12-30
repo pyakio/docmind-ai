@@ -111,7 +111,7 @@ def test_valid_password_recovery_clears_reset_flag_and_stores_hashed_token():
 
         sent: dict = {}
 
-        def capture_email(to_email: str, reset_url: str):
+        def capture_email(to_email: str, reset_url: str, **_kwargs):
             sent["to"] = to_email
             sent["url"] = reset_url
 
@@ -173,7 +173,7 @@ def test_expired_invalid_and_superseded_tokens():
         try:
             with patch(
                 "app.services.recovery_service.email_service.send_recovery_email",
-                side_effect=lambda _to, url: sent_urls.append(url),
+                side_effect=lambda _to, url, **_kw: sent_urls.append(url),
             ):
                 assert client.post("/api/v1/auth/forgot-password", json={"email": email}).status_code == 200
                 tok1 = _extract_token(sent_urls[-1])
@@ -223,7 +223,7 @@ def test_email_enumeration_prevention_rate_limits_and_delivery_failure():
 
         with patch(
             "app.services.recovery_service.email_service.send_recovery_email",
-            side_effect=lambda to, _url: calls.append(to),
+            side_effect=lambda to, _url, **_kw: calls.append(to),
         ):
             r_missing = client.post("/api/v1/auth/forgot-password", json={"email": missing_email})
             r_existing = client.post("/api/v1/auth/forgot-password", json={"email": email})
@@ -285,7 +285,7 @@ def test_email_enumeration_prevention_rate_limits_and_delivery_failure():
         try:
             with patch(
                 "app.services.recovery_service.email_service.send_recovery_email",
-                side_effect=lambda to, _url: extra_calls.append(to),
+                side_effect=lambda to, _url, **_kw: extra_calls.append(to),
             ):
                 r_cap = client.post("/api/v1/auth/forgot-password", json={"email": email})
             assert r_cap.status_code == 200
@@ -323,7 +323,7 @@ def test_legacy_google_recovery_preserves_reset_flag_and_issues_no_jwt():
         try:
             with patch(
                 "app.services.recovery_service.email_service.send_recovery_email",
-                side_effect=lambda _to, url: sent_urls.append(url),
+                side_effect=lambda _to, url, **_kw: sent_urls.append(url),
             ):
                 client.post("/api/v1/auth/forgot-password", json={"email": email})
                 tok = _extract_token(sent_urls[-1])
@@ -398,7 +398,7 @@ def test_google_recovery_rejects_already_linked_accounts():
         try:
             with patch(
                 "app.services.recovery_service.email_service.send_recovery_email",
-                side_effect=lambda _to, url: sent_urls.append(url),
+                side_effect=lambda _to, url, **_kw: sent_urls.append(url),
             ):
                 client.post("/api/v1/auth/forgot-password", json={"email": email1})
                 tok1 = _extract_token(sent_urls[-1])
@@ -436,7 +436,7 @@ def test_concurrent_token_consumption_and_google_linking():
         sent_urls: list[str] = []
         with patch(
             "app.services.recovery_service.email_service.send_recovery_email",
-            side_effect=lambda _to, url: sent_urls.append(url),
+            side_effect=lambda _to, url, **_kw: sent_urls.append(url),
         ):
             recovery_service.request_password_reset(db, email)
         raw_token = _extract_token(sent_urls[-1])
@@ -475,7 +475,7 @@ def test_concurrent_token_consumption_and_google_linking():
         g_urls: dict[str, str] = {}
         with patch(
             "app.services.recovery_service.email_service.send_recovery_email",
-            side_effect=lambda to, url: g_urls.__setitem__(to, url),
+            side_effect=lambda to, url, **_kw: g_urls.__setitem__(to, url),
         ):
             w1 = SessionLocal()
             w2 = SessionLocal()
@@ -531,7 +531,7 @@ def test_concurrent_recovery_issuance_preserves_delivered_link():
         lock = threading.Lock()
         barrier = threading.Barrier(2)
 
-        def capture(to_email: str, url: str):
+        def capture(to_email: str, url: str, **_kwargs):
             with lock:
                 sent_urls.append(url)
 
@@ -988,7 +988,7 @@ def test_jwt_token_version_revocation_on_recovery_and_compatibility():
         sent_urls: list[str] = []
         with patch(
             "app.services.recovery_service.email_service.send_recovery_email",
-            side_effect=lambda _to, url: sent_urls.append(url),
+            side_effect=lambda _to, url, **_kw: sent_urls.append(url),
         ):
             client.post("/api/v1/auth/forgot-password", json={"email": email})
             tok_reset = _extract_token(sent_urls[-1])
@@ -1015,7 +1015,7 @@ def test_jwt_token_version_revocation_on_recovery_and_compatibility():
         # Non-legacy account (password_reset_required=False) must NOT link Google via /recover-google
         with patch(
             "app.services.recovery_service.email_service.send_recovery_email",
-            side_effect=lambda _to, url: sent_urls.append(url),
+            side_effect=lambda _to, url, **_kw: sent_urls.append(url),
         ):
             client.post("/api/v1/auth/forgot-password", json={"email": email})
             tok_nonlegacy = _extract_token(sent_urls[-1])
@@ -1043,7 +1043,7 @@ def test_jwt_token_version_revocation_on_recovery_and_compatibility():
         db.commit()
         with patch(
             "app.services.recovery_service.email_service.send_recovery_email",
-            side_effect=lambda _to, url: sent_urls.append(url),
+            side_effect=lambda _to, url, **_kw: sent_urls.append(url),
         ):
             client.post("/api/v1/auth/forgot-password", json={"email": email})
             tok_google = _extract_token(sent_urls[-1])
@@ -1072,7 +1072,7 @@ def test_jwt_token_version_revocation_on_recovery_and_compatibility():
         # Concurrent token checks while version increments do not error; post-commit token is 401
         with patch(
             "app.services.recovery_service.email_service.send_recovery_email",
-            side_effect=lambda _to, url: sent_urls.append(url),
+            side_effect=lambda _to, url, **_kw: sent_urls.append(url),
         ):
             client.post("/api/v1/auth/forgot-password", json={"email": email})
             tok_race = _extract_token(sent_urls[-1])
@@ -1167,7 +1167,7 @@ def test_google_only_account_blocked_from_password_reset_without_disclosure():
         sent_to: list[str] = []
         with patch(
             "app.services.recovery_service.email_service.send_recovery_email",
-            side_effect=lambda to, _url: sent_to.append(to),
+            side_effect=lambda to, _url, **_kw: sent_to.append(to),
         ):
             r_g = client.post("/api/v1/auth/forgot-password", json={"email": g_email})
             r_pw = client.post("/api/v1/auth/forgot-password", json={"email": pw_email})
@@ -1314,7 +1314,7 @@ def test_inactive_and_malformed_recovery_tokens_rejected_safely():
         sent_to: list[str] = []
         with patch(
             "app.services.recovery_service.email_service.send_recovery_email",
-            side_effect=lambda to, _url: sent_to.append(to),
+            side_effect=lambda to, _url, **_kw: sent_to.append(to),
         ):
             r_req = client.post("/api/v1/auth/forgot-password", json={"email": email})
         assert r_req.status_code == 200

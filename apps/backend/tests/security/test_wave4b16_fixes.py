@@ -83,10 +83,15 @@ def test_pg_email_index_lookup_scoped_to_resolved_users_relation():
         def fetchone(self):
             return self._row_val
 
+        def fetchall(self):
+            return []
+
     class _FakeConn:
         def execute(self, stmt, params=None):
             sql = " ".join(str(stmt).split())
             executed.append(sql)
+            if "SELECT id, email FROM users" in sql:
+                return _FakeResult(scalar_val=0, row_val=None)
             if "COUNT(DISTINCT LOWER(TRIM(email)))" in sql:
                 return _FakeResult(scalar_val=0)
             if "pg_indexes" in sql:

@@ -59,116 +59,122 @@ def test_chroma_pending_delete_fsync_and_cross_instance_lock():
         with patch.object(settings, "CHROMADB_DIR", tmpdir):
             s1 = ChromaVectorStore()
             s2 = ChromaVectorStore()
+            try:
+                # 1. Parent directory fsync is invoked after os.replace on POSIX only
+                fsync_fds = []
+                orig_fsync = os.fsync
+                orig_open = os.open
 
-            # 1. Parent directory fsync is invoked after os.replace on POSIX only
-            fsync_fds = []
-            orig_fsync = os.fsync
-            orig_open = os.open
+                def _track_fsync(fd):
+                    fsync_fds.append(fd)
+                    return orig_fsync(fd)
 
-            def _track_fsync(fd):
-                fsync_fds.append(fd)
-                return orig_fsync(fd)
-
-            def _fail_dir_open(path, flags, *args, **kwargs):
-                if os.path.abspath(str(path)) == os.path.abspath(tmpdir):
-                    raise OSError("simulated dir fsync failure")
-                return orig_open(path, flags, *args, **kwargs)
-
-            supports_dir_fsync = os.name != "nt" and hasattr(os, "O_RDONLY")
-            if supports_dir_fsync:
-                with patch("app.rag.vectorstore.chroma.os.fsync", side_effect=_track_fsync):
-                    s1._save_pending_deletes({"col_a": [str(uuid.uuid4())]})
-                # Expect >= 2 fsync calls: temp file + parent directory
-                assert len(fsync_fds) >= 2, f"Expected file + dir fsync, got {len(fsync_fds)}"
-
-                # 2. Failed parent-dir fsync propagates error before continuing
-                with patch("app.rag.vectorstore.chroma.os.open", side_effect=_fail_dir_open):
-                    try:
-                        s1._save_pending_deletes({"col_fail": [str(uuid.uuid4())]})
-                        raise AssertionError("Expected OSError from dir fsync failure")
-                    except OSError as err:
-                        assert "simulated dir fsync failure" in str(err)
-            else:
-                # Native Windows: only temp-file fsync runs and directory open is never attempted
-                dir_opened = False
-
-                def _track_win_open(path, flags, *args, **kwargs):
-                    nonlocal dir_opened
+                def _fail_dir_open(path, flags, *args, **kwargs):
                     if os.path.abspath(str(path)) == os.path.abspath(tmpdir):
-                        dir_opened = True
+                        raise OSError("simulated dir fsync failure")
                     return orig_open(path, flags, *args, **kwargs)
 
-                with (
-                    patch("app.rag.vectorstore.chroma.os.fsync", side_effect=_track_fsync),
-                    patch("app.rag.vectorstore.chroma.os.open", side_effect=_track_win_open),
-                ):
-                    s1._save_pending_deletes({"col_a": [str(uuid.uuid4())]})
-                assert len(fsync_fds) == 1, f"Expected file-only fsync on Windows, got {len(fsync_fds)}"
-                assert not dir_opened, "Directory os.open must not be called on native Windows"
+                supports_dir_fsync = os.name != "nt" and hasattr(os, "O_RDONLY")
+                if supports_dir_fsync:
+                    with patch("app.rag.vectorstore.chroma.os.fsync", side_effect=_track_fsync):
+                        s1._save_pending_deletes({"col_a": [str(uuid.uuid4())]})
+                    # Expect >= 2 fsync calls: temp file + parent directory
+                    assert len(fsync_fds) >= 2, f"Expected file + dir fsync, got {len(fsync_fds)}"
 
-            # 3. Two distinct ChromaVectorStore instances serialize registry updates via file lock
-            entered = threading.Event()
-            release = threading.Event()
-            s2_finished = threading.Event()
-            errors: list[Exception] = []
+                    # 2. Failed parent-dir fsync propagates error before continuing
+                    with patch("app.rag.vectorstore.chroma.os.open", side_effect=_fail_dir_open):
+                        try:
+                            s1._save_pending_deletes({"col_fail": [str(uuid.uuid4())]})
+                            raise AssertionError("Expected OSError from dir fsync failure")
+                        except OSError as err:
+                            assert "simulated dir fsync failure" in str(err)
+                else:
+                    # Native Windows: only temp-file fsync runs and directory open is never attempted
+                    dir_opened = False
 
-            def _hold_lock():
-                try:
-                    with s1._registry_lock():
-                        entered.set()
-                        assert release.wait(timeout=5.0)
-                        data = s1._load_pending_deletes() or {}
-                        data["col_one"] = [str(uuid.uuid4())]
-                        s1._save_pending_deletes(data)
-                except Exception as exc:
-                    errors.append(exc)
+                    def _track_win_open(path, flags, *args, **kwargs):
+                        nonlocal dir_opened
+                        if os.path.abspath(str(path)) == os.path.abspath(tmpdir):
+                            dir_opened = True
+                        return orig_open(path, flags, *args, **kwargs)
 
-            def _wait_and_write():
-                try:
-                    assert entered.wait(timeout=5.0)
-                    with s2._registry_lock():
-                        data = s2._load_pending_deletes() or {}
-                        data["col_two"] = [str(uuid.uuid4())]
-                        s2._save_pending_deletes(data)
-                except Exception as exc:
-                    errors.append(exc)
-                finally:
-                    s2_finished.set()
+                    with (
+                        patch("app.rag.vectorstore.chroma.os.fsync", side_effect=_track_fsync),
+                        patch("app.rag.vectorstore.chroma.os.open", side_effect=_track_win_open),
+                    ):
+                        s1._save_pending_deletes({"col_a": [str(uuid.uuid4())]})
+                    assert len(fsync_fds) == 1, f"Expected file-only fsync on Windows, got {len(fsync_fds)}"
+                    assert not dir_opened, "Directory os.open must not be called on native Windows"
 
-            t1 = threading.Thread(target=_hold_lock)
-            t2 = threading.Thread(target=_wait_and_write)
-            t1.start()
-            t2.start()
-            assert entered.wait(timeout=5.0)
-            # s2 must stay blocked on flock while s1 holds it
-            time.sleep(0.1)
-            assert not s2_finished.is_set()
-            release.set()
-            t1.join(timeout=5.0)
-            t2.join(timeout=5.0)
-            assert not errors, errors
-            final_data = json.loads(s1._pending_deletes_path().read_text(encoding="utf-8"))
-            assert "col_one" in final_data and "col_two" in final_data
+                # 3. Two distinct ChromaVectorStore instances serialize registry updates via file lock
+                entered = threading.Event()
+                release = threading.Event()
+                s2_finished = threading.Event()
+                errors: list[Exception] = []
 
-            # 4. Simulated native Windows branch skips directory os.open without mutating global os.name
-            from types import SimpleNamespace
-            from app.rag.vectorstore import chroma as chroma_mod
+                def _hold_lock():
+                    try:
+                        with s1._registry_lock():
+                            entered.set()
+                            assert release.wait(timeout=5.0)
+                            data = s1._load_pending_deletes() or {}
+                            data["col_one"] = [str(uuid.uuid4())]
+                            s1._save_pending_deletes(data)
+                    except Exception as exc:
+                        errors.append(exc)
 
-            def _win_forbid_dir_open(path, flags, *args, **kwargs):
-                if os.path.abspath(str(path)) == os.path.abspath(tmpdir):
-                    raise PermissionError("Windows rejects os.open on directories")
-                return orig_open(path, flags, *args, **kwargs)
+                def _wait_and_write():
+                    try:
+                        assert entered.wait(timeout=5.0)
+                        with s2._registry_lock():
+                            data = s2._load_pending_deletes() or {}
+                            data["col_two"] = [str(uuid.uuid4())]
+                            s2._save_pending_deletes(data)
+                    except Exception as exc:
+                        errors.append(exc)
+                    finally:
+                        s2_finished.set()
 
-            fake_win_os = SimpleNamespace(
-                name="nt",
-                O_RDONLY=getattr(os, "O_RDONLY", 0),
-                open=_win_forbid_dir_open,
-                fsync=orig_fsync,
-                close=os.close,
-            )
-            tmpdir_path = Path(tmpdir)
-            with patch.object(chroma_mod, "os", fake_win_os):
-                chroma_mod._fsync_parent_dir(tmpdir_path)
+                t1 = threading.Thread(target=_hold_lock)
+                t2 = threading.Thread(target=_wait_and_write)
+                t1.start()
+                t2.start()
+                assert entered.wait(timeout=5.0)
+                # s2 must stay blocked on flock while s1 holds it
+                time.sleep(0.1)
+                assert not s2_finished.is_set()
+                release.set()
+                t1.join(timeout=5.0)
+                t2.join(timeout=5.0)
+                assert not errors, errors
+                final_data = json.loads(s1._pending_deletes_path().read_text(encoding="utf-8"))
+                assert "col_one" in final_data and "col_two" in final_data
+
+                # 4. Simulated native Windows branch skips directory os.open without mutating global os.name
+                from types import SimpleNamespace
+                from app.rag.vectorstore import chroma as chroma_mod
+
+                def _win_forbid_dir_open(path, flags, *args, **kwargs):
+                    if os.path.abspath(str(path)) == os.path.abspath(tmpdir):
+                        raise PermissionError("Windows rejects os.open on directories")
+                    return orig_open(path, flags, *args, **kwargs)
+
+                fake_win_os = SimpleNamespace(
+                    name="nt",
+                    O_RDONLY=getattr(os, "O_RDONLY", 0),
+                    open=_win_forbid_dir_open,
+                    fsync=orig_fsync,
+                    close=os.close,
+                )
+                tmpdir_path = Path(tmpdir)
+                with patch.object(chroma_mod, "os", fake_win_os):
+                    chroma_mod._fsync_parent_dir(tmpdir_path)
+            finally:
+                for store in (s1, s2):
+                    if store.client is not None:
+                        close_fn = getattr(store.client, "close", None)
+                        if callable(close_fn):
+                            close_fn()
 
 
 def test_chroma_interrupted_sqlite_metadata_cleanup_on_retry():

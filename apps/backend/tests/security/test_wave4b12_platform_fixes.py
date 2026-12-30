@@ -83,10 +83,15 @@ def test_pg_reflected_trim_both_from_skips_rebuild():
             def fetchone(self):
                 return self._row_val
 
+            def fetchall(self):
+                return []
+
         class _FakeConn:
             def execute(self, stmt, params=None):
                 sql = str(stmt)
                 executed.append(sql)
+                if "SELECT id, email FROM users" in sql:
+                    return _FakeResult(scalar_val=None, row_val=None)
                 if "COUNT(DISTINCT LOWER(TRIM(email)))" in sql:
                     return _FakeResult(scalar_val=0)
                 if "pg_indexes" in sql:
@@ -117,27 +122,45 @@ def test_pg_reflected_trim_both_from_skips_rebuild():
 
 
 def test_sqlite_repeated_init_does_not_rebuild_email_index():
-    """Repeated SQLite initialization must recognize its own index and avoid DROP/CREATE."""
+    """Repeated SQLite initialization must recognize its own index and avoid DROP/CREATE.
+
+    Uses sqlite3.Connection.set_trace_callback because the SQLite migration executes
+    directly on driver_connection (bypassing SQLAlchemy before_cursor_execute).
+    """
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "sqlite_trim_idemp.db"
         eng = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
         sql_seen: list[str] = []
+        real_raw_connection = eng.raw_connection
 
-        def _cap(conn, cursor, statement, parameters, context, executemany):
-            sql_seen.append(statement)
+        def _traced_raw_connection():
+            rc = real_raw_connection()
+            rc.driver_connection.set_trace_callback(sql_seen.append)
+            return rc
 
         try:
             with eng.begin() as conn:
                 conn.exec_driver_sql("CREATE TABLE users (id INTEGER PRIMARY KEY, email VARCHAR NOT NULL)")
             ensure_users_email_ci_unique_index(eng)
 
-            event.listen(eng, "before_cursor_execute", _cap)
-            ensure_users_email_ci_unique_index(eng)
+            with patch.object(eng, "raw_connection", side_effect=_traced_raw_connection):
+                ensure_users_email_ci_unique_index(eng)
+
+            # Confirm tracing actually captured the migration's raw driver queries
+            assert any("sqlite_master" in s for s in sql_seen), (
+                f"Trace callback did not capture expected migration query: {sql_seen}"
+            )
+            assert any("SELECT id, email FROM users" in s for s in sql_seen), (
+                f"Trace callback did not capture users scan query: {sql_seen}"
+            )
             assert not any("DROP INDEX" in s.upper() for s in sql_seen), sql_seen
             assert not any("CREATE UNIQUE INDEX" in s.upper() for s in sql_seen), sql_seen
         finally:
-            if event.contains(eng, "before_cursor_execute", _cap):
-                event.remove(eng, "before_cursor_execute", _cap)
+            clean_rc = real_raw_connection()
+            try:
+                clean_rc.driver_connection.set_trace_callback(None)
+            finally:
+                clean_rc.close()
             eng.dispose()
 
 

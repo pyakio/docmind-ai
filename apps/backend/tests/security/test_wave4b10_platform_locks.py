@@ -53,10 +53,15 @@ def test_pg_email_ci_index_acquires_advisory_lock_before_catalog_check():
         def fetchone(self):
             return self._row_val
 
+        def fetchall(self):
+            return []
+
     class _FakeConn:
         def execute(self, stmt, params=None):
             sql = str(stmt)
             executed.append((sql, params))
+            if "SELECT id, email FROM users" in sql:
+                return _FakeResult(scalar_val=0, row_val=None)
             if "COUNT(DISTINCT LOWER(TRIM(email)))" in sql:
                 return _FakeResult(scalar_val=0)
             if "pg_indexes" in sql:
