@@ -50,8 +50,8 @@ class DocumentChunker:
 
         start_time = time.time()
         
-        # 1. Clean raw input text
-        cleaned_text = document_parser.clean_page_text(text)
+        # 1. Clean extracted text (skip raw-input length cap since headers/multi-page PDFs add overhead)
+        cleaned_text = document_parser.clean_page_text(text, enforce_limit=False)
 
         # 2. Hierarchical split via RecursiveCharacterTextSplitter
         base_docs = [LCDocument(page_content=cleaned_text, metadata={"source": source_filename})]
@@ -123,7 +123,7 @@ class DocumentChunker:
             return "table"
         elif content.startswith("```") or "def " in content or "function" in content:
             return "code"
-        elif re.search(r"^\s*[-*•\d\.]+\s+", content, re.MULTILINE):
+        elif re.search(r"^[ \t]*[-*•\d.]+\s+", content, re.MULTILINE):
             return "list"
         return "paragraph"
 

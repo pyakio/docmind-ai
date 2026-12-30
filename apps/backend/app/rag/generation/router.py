@@ -5,8 +5,15 @@ import anthropic
 from openai import OpenAI
 import google.generativeai as genai
 from app.core.config import settings
+from app.core.constants import (
+    ALLOWED_MODELS_BY_PROVIDER,
+    MAX_MODEL_NAME_LENGTH,
+    MAX_MODEL_PROVIDER_LENGTH,
+    PROVIDER_ALIASES,
+    PROVIDER_DEFAULT_MODELS,
+)
 from app.rag.prompts.system import DOCMIND_SYSTEM_INSTRUCTION
-from app.core.logging import get_logger
+from app.core.logging import get_logger, sanitize_log_value
 
 logger = get_logger(__name__)
 
@@ -164,7 +171,10 @@ class MultiLLMRouter:
         start_time = time.time()
         target_provider, target_model = self._resolve_provider_and_model(model_provider, model_name)
 
-        logger.info(f"[LLMRouter] Generating response using provider='{target_provider}', model='{target_model}'")
+        logger.info(
+            f"[LLMRouter] Generating response | provider={sanitize_log_value(target_provider)} "
+            f"| model={sanitize_log_value(target_model)}"
+        )
 
         formatted_messages = self._build_messages_payload(prompt, messages)
 
@@ -179,13 +189,9 @@ class MultiLLMRouter:
 
         elapsed_ms = round((time.time() - start_time) * 1000, 2)
         logger.info(
-            f"\n========================\n"
-            f"LLM ROUTER\n"
-            f"Provider: {target_provider}\n"
-            f"Model: {target_model}\n"
-            f"Time: {elapsed_ms}ms\n"
-            f"Response Length: {len(response_text)} chars\n"
-            f"========================"
+            f"[LLMRouter] Complete | provider={sanitize_log_value(target_provider)} "
+            f"| model={sanitize_log_value(target_model)} | time_ms={elapsed_ms} "
+            f"| response_chars={len(response_text)}"
         )
 
         return response_text.strip()
@@ -200,7 +206,10 @@ class MultiLLMRouter:
     ) -> Generator[str, None, None]:
         """Stream AI response tokens in real-time across Claude, OpenAI, and Gemini."""
         target_provider, target_model = self._resolve_provider_and_model(model_provider, model_name)
-        logger.info(f"[LLMRouter] Streaming response using provider='{target_provider}', model='{target_model}'")
+        logger.info(
+            f"[LLMRouter] Streaming response | provider={sanitize_log_value(target_provider)} "
+            f"| model={sanitize_log_value(target_model)}"
+        )
 
         formatted_messages = self._build_messages_payload(prompt, messages)
 
@@ -227,22 +236,40 @@ class MultiLLMRouter:
     def _resolve_provider_and_model(
         self, requested_provider: Optional[str], requested_model: Optional[str]
     ) -> tuple[str, str]:
-        """Resolve target provider and model ID from request parameters."""
-        # 1. Check exact match in AVAILABLE_MODELS
-        if requested_model:
-            for m in AVAILABLE_MODELS:
-                if m["id"] == requested_model:
-                    return (m["provider"], m["id"])
+        """Resolve and strictly validate provider and model ID against explicit allowlists."""
+        canonical_provider: Optional[str] = None
+        if requested_provider is not None:
+            raw_prov = str(requested_provider).strip().lower()
+            if raw_prov:
+                if len(raw_prov) > MAX_MODEL_PROVIDER_LENGTH:
+                    raise ValueError("Unsupported model provider.")
+                canonical_provider = PROVIDER_ALIASES.get(raw_prov)
+                if canonical_provider is None:
+                    raise ValueError("Unsupported model provider.")
 
-        # 2. If provider explicitly specified
-        if requested_provider:
-            prov = requested_provider.lower().strip()
-            if prov in ["anthropic", "claude"]:
-                return ("anthropic", requested_model or "claude-sonnet-5")
-            elif prov in ["openai", "chatgpt"]:
-                return ("openai", requested_model or "gpt-5.6-terra")
-            elif prov in ["gemini", "google"]:
-                return ("gemini", requested_model or "gemini-3.6-flash")
+        clean_model: Optional[str] = None
+        if requested_model is not None:
+            raw_model = str(requested_model).strip()
+            if raw_model:
+                if len(raw_model) > MAX_MODEL_NAME_LENGTH:
+                    raise ValueError("Unsupported model name.")
+                clean_model = raw_model
+
+        # 1. Validate explicit model_name against the provider allowlist (never pass through untrusted names)
+        if clean_model is not None:
+            if canonical_provider is not None:
+                if clean_model not in ALLOWED_MODELS_BY_PROVIDER[canonical_provider]:
+                    raise ValueError("Unsupported model name for provider.")
+                return (canonical_provider, clean_model)
+
+            for prov, models in ALLOWED_MODELS_BY_PROVIDER.items():
+                if clean_model in models:
+                    return (prov, clean_model)
+            raise ValueError("Unsupported model name.")
+
+        # 2. If only provider explicitly specified, select its safe default model
+        if canonical_provider is not None:
+            return (canonical_provider, PROVIDER_DEFAULT_MODELS[canonical_provider])
 
         # 3. Default fallback based on available API keys
         if self.anthropic_client or self.anthropic_api_key:
