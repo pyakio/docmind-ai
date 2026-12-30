@@ -6,8 +6,9 @@ WORKDIR /app
 COPY apps/frontend/package*.json ./
 RUN npm ci
 
+ARG VITE_GOOGLE_CLIENT_ID
 COPY apps/frontend ./
-RUN npm run build
+RUN if [ -n "${VITE_GOOGLE_CLIENT_ID}" ]; then VITE_GOOGLE_CLIENT_ID="${VITE_GOOGLE_CLIENT_ID}" npm run build; else unset VITE_GOOGLE_CLIENT_ID && npm run build; fi
 
 # Production Stage with Nginx
 FROM nginx:alpine

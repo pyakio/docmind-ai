@@ -8,9 +8,29 @@ services:
     ports:
       - "8000:8000"
     environment:
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - SECRET_KEY=${SECRET_KEY:?SECRET_KEY must be set in environment or .env file}
       - DATABASE_URL=sqlite:////app/data/docmind.db
       - CHROMADB_DIR=/app/data/chromadb
       - UPLOAD_DIR=/app/data/uploads
+      - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-false}
+      - TRUSTED_PROXY_IPS=${TRUSTED_PROXY_IPS:-}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - EMAIL_PROVIDER=${EMAIL_PROVIDER:-disabled}
+      - EMAIL_FROM_ADDRESS=${EMAIL_FROM_ADDRESS:-}
+      - EMAIL_FROM_NAME=${EMAIL_FROM_NAME:-DocMind AI}
+      - FRONTEND_BASE_URL=${FRONTEND_BASE_URL:-http://localhost:3000}
+      - RECOVERY_TOKEN_EXPIRE_MINUTES=${RECOVERY_TOKEN_EXPIRE_MINUTES:-30}
+      - RECOVERY_EMAIL_COOLDOWN_SECONDS=${RECOVERY_EMAIL_COOLDOWN_SECONDS:-60}
+      - RECOVERY_EMAIL_HOURLY_LIMIT=${RECOVERY_EMAIL_HOURLY_LIMIT:-3}
+      - DEV_LOG_RECOVERY_LINKS=${DEV_LOG_RECOVERY_LINKS:-false}
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USERNAME=${SMTP_USERNAME:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_USE_TLS=${SMTP_USE_TLS:-true}
+      - SMTP_USE_SSL=${SMTP_USE_SSL:-false}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
     volumes:
       - ./data:/app/data
       - ./apps/backend/logs:/app/logs
@@ -20,6 +40,8 @@ services:
     build:
       context: .
       dockerfile: infra/docker/Dockerfile.frontend
+      args:
+        - VITE_GOOGLE_CLIENT_ID=${VITE_GOOGLE_CLIENT_ID:-}
     ports:
       - "3000:80"
     depends_on:

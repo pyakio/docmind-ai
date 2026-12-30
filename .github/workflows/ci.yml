@@ -29,6 +29,13 @@ jobs:
           pip install -r apps/backend/requirements.txt
           pip install pytest pytest-cov
 
+      - name: Generate ephemeral CI test SECRET_KEY
+        run: |
+          CI_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+          echo "::add-mask::${CI_SECRET_KEY}"
+          echo "SECRET_KEY=${CI_SECRET_KEY}" >> "$GITHUB_ENV"
+          echo "ENVIRONMENT=development" >> "$GITHUB_ENV"
+
       - name: Run Backend Tests
         run: |
           PYTHONPATH=apps/backend python apps/backend/tests/verify_flow.py
