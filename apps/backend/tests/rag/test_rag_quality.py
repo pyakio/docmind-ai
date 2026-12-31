@@ -236,9 +236,18 @@ def test_full_chat_endpoints():
             "model_name": "claude-sonnet-5"
         }, headers=headers)
         assert err_stream_resp.status_code == 200
-        assert "Invalid API Key" in err_stream_resp.text
-        assert "\"type\": \"error\"" in err_stream_resp.text
-        print("✓ Error handling verified: API errors are cleanly surfaced via SSE error events")
+        assert "Invalid API Key" not in err_stream_resp.text
+        error_events = [
+            json.loads(line[len("data: "):])
+            for line in err_stream_resp.text.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert any(
+            event.get("type") == "error"
+            and event.get("error") == "Failed to stream chat response."
+            for event in error_events
+        )
+        print("✓ Error handling verified: internal API errors are sanitized in SSE error events")
 
 if __name__ == "__main__":
     test_embedding_backend()
